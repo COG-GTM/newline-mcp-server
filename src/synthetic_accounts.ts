@@ -424,6 +424,13 @@ class SyntheticAccounts {
         routing_number: z.string().optional(),
         account_number: z.string().optional(),
       },
+      {
+        title: "Create synthetic account",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       async (params: CreateSyntheticAccountPayload) =>
         this.createSyntheticAccount(params),
     );
@@ -444,6 +451,13 @@ class SyntheticAccounts {
       "delete a synthetic account by uid for newline",
       {
         uid: z.string().describe("The uid of the synthetic account to delete"),
+      },
+      {
+        title: "Delete synthetic account",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: true,
       },
       async (uid: string) => this.deleteSyntheticAccount(uid),
     );
