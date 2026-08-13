@@ -162,6 +162,11 @@ The Newline MCP server requires the following environment variables:
 | `NEWLINE_PROGRAM_ID` | Your Newline program identifier | Yes | - |
 | `NEWLINE_BASE_URL` | Newline API base URL | No | `https://sandbox.newline53.com/api/v1` |
 | `https_proxy` / `HTTPS_PROXY` | HTTPS proxy URL (optional) | No | - |
+| `NEWLINE_TRANSFER_APPROVAL_MODE` | `token` (require an approval token for every transfer) or `none` (sandbox only) | No | `token` |
+| `NEWLINE_TRANSFER_APPROVAL_TOKEN` | Secret the human operator supplies as `confirmation_token` when approving a transfer | Yes, when approval mode is `token` | - |
+| `NEWLINE_MAX_TRANSFER_USD` | Maximum USD amount of a single transfer | No | `1000.00` |
+| `NEWLINE_MAX_SESSION_TRANSFER_USD` | Maximum cumulative USD amount a single server process may transfer | No | `5000.00` |
+| `NEWLINE_TRANSFER_DESTINATION_ALLOWLIST` | Comma-separated destination synthetic account UIDs that may receive funds. Unset means any destination is permitted | No | - |
 
 ### API Environments
 
@@ -177,9 +182,33 @@ We strongly recommend:
 - Use different credentials for development and production environments
 - Enable human confirmation of tools when using the MCP server to avoid unintended operations
 
+### Money-movement guardrails
+
+MCP tool arguments are chosen by a model, and tool output is fed back into that model, so
+any content an agent reads (a document, a web page, an email, another connected tool's
+output) can attempt to steer a transfer. Client-side confirmation and skill instructions are
+not enforcement, so `create-newline-transfer` is additionally gated **inside this server**
+before any request reaches the Newline API:
+
+- `usd_transfer_amount` must be a positive decimal with at most two decimal places, within
+  `NEWLINE_MAX_TRANSFER_USD` per transfer and `NEWLINE_MAX_SESSION_TRANSFER_USD` in total
+  for the life of the server process.
+- Account UIDs must be 1-64 URL-safe characters, and source and destination must differ.
+- When `NEWLINE_TRANSFER_DESTINATION_ALLOWLIST` is set, only those destination synthetic
+  account UIDs can receive funds.
+- `external_uid` may not be reused within a process, so a repeated tool call cannot move
+  money twice.
+- Unless `NEWLINE_TRANSFER_APPROVAL_MODE=none`, the caller must pass `confirmation_token`
+  matching `NEWLINE_TRANSFER_APPROVAL_TOKEN`. **Give this token to the agent yourself, in
+  the conversation, for the transfer you are approving** — it is the control that injected
+  instructions cannot satisfy. If no token is configured, transfers are refused.
+
+Set `NEWLINE_TRANSFER_APPROVAL_MODE=none` only in a sandbox, and only with client-side human
+confirmation enabled; the caps and the allowlist still apply in that mode.
+
 ## Tools
 
-The server exposes 35+ [MCP tools](https://modelcontextprotocol.io/docs/concepts/tools) for interacting with the Newline Banking API. We recommend enabling human confirmation of tools and exercising caution when using the Newline MCP with other servers to avoid prompt injection attacks.
+The server exposes 35+ [MCP tools](https://modelcontextprotocol.io/docs/concepts/tools) for interacting with the Newline Banking API. We recommend enabling human confirmation of tools and exercising caution when using the Newline MCP with other servers to avoid prompt injection attacks. Tools that create or delete resources carry MCP destructive/non-read-only annotations so clients can prompt for confirmation, and `create-newline-transfer` enforces the [money-movement guardrails](#money-movement-guardrails) described above.
 
 | Resource | Tool | Description |
 |----------|------|-------------|
