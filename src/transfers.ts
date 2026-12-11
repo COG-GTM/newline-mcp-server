@@ -252,11 +252,12 @@ function describeTransfer(payload: CreateTransferPayload): string {
       `ACH entry: ${payload.ach.prenote ? "prenote (no funds)" : "LIVE"}`,
       `ACH processing: ${show(payload.ach.service_processing)}, effective ${show(payload.ach.effective_entry_date)}`,
       `ACH SEC code: ${show(payload.ach.sec_code)}, originator ${show(payload.ach.originator_name)}`,
+      `ACH company ID: ${show(payload.ach.company_id)}, ID number ${show(payload.ach.id_number)}, description ${show(payload.ach.entry_description)}`,
     );
   }
   if (payload.instant_payment) {
     lines.push(
-      `Instant payment transmitter: ${show(payload.instant_payment.instant_payment_transmitter?.name)}`,
+      `Instant payment transmitter: ${show(payload.instant_payment.instant_payment_transmitter?.name)}, identifier ${show(payload.instant_payment.instant_payment_transmitter?.transmitter_identifier)}`,
       `Instant payment memo: ${show(payload.instant_payment.memo)}`,
     );
   }

@@ -149,6 +149,48 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(summary).toContain('"SAME_DAY"');
       expect(summary).toContain('"2026-12-12"');
     });
+
+    it("shows the payment identifiers that are sent to the bank", async () => {
+      await service().createTransfer(
+        payload({
+          ach: {
+            sec_code: "PPD",
+            service_processing: "STANDARD",
+            originator_name: "Acme",
+            company_id: "CO-987",
+            prenote: false,
+            entry_description: "PAYROLL",
+            effective_entry_date: "2026-12-12",
+            id_number: "ID-555",
+          },
+        }),
+        approve,
+      );
+      await service().createTransfer(
+        payload({
+          external_uid: "ext-2",
+          instant_payment: {
+            instant_payment_transmitter: {
+              name: "Acme",
+              transmitter_identifier: "TX-321",
+              street_number: 1,
+              street1: "Main",
+              street2: "",
+              city: "NYC",
+              state: "NY",
+              postal_code: "10001",
+              country: "US",
+            },
+            memo: "invoice",
+          },
+        }),
+        approve,
+      );
+
+      expect(approve.mock.calls[0][0]).toContain('"CO-987"');
+      expect(approve.mock.calls[0][0]).toContain('"ID-555"');
+      expect(approve.mock.calls[1][0]).toContain('"TX-321"');
+    });
   });
 
   describe("amount validation and caps", () => {
