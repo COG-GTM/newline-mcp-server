@@ -2,7 +2,9 @@ import { fetchData, postData } from "./fetch.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  ConfirmationResult,
   loadTransferGuardrailConfig,
+  MAX_EXTERNAL_UID_LENGTH,
   TransferConfirmer,
   TransferGuard,
   USD_AMOUNT_PATTERN,
@@ -234,13 +236,31 @@ function describeTransfer(payload: CreateTransferPayload): string {
       : payload.instant_payment
         ? "Instant Payment"
         : "Book";
-  return [
+  const show = JSON.stringify;
+  const lines = [
     `Approve this ${rail} transfer of ${payload.usd_transfer_amount} USD?`,
-    `From synthetic account: ${payload.source_synthetic_account_uid}`,
-    `To synthetic account: ${payload.destination_synthetic_account_uid}`,
-    `Initiating customer: ${payload.initiating_customer_uid}`,
-    `External UID: ${payload.external_uid}`,
-  ].join("\n");
+    `From synthetic account: ${show(payload.source_synthetic_account_uid)}`,
+    `To synthetic account: ${show(payload.destination_synthetic_account_uid)}`,
+    `Initiating customer: ${show(payload.initiating_customer_uid)}`,
+    `External UID: ${show(payload.external_uid)}`,
+  ];
+  if (payload.wire) {
+    lines.push(`Wire instructions: ${show(payload.wire.wire_instructions)}`);
+  }
+  if (payload.ach) {
+    lines.push(
+      `ACH entry: ${payload.ach.prenote ? "prenote (no funds)" : "LIVE"}`,
+      `ACH processing: ${show(payload.ach.service_processing)}, effective ${show(payload.ach.effective_entry_date)}`,
+      `ACH SEC code: ${show(payload.ach.sec_code)}, originator ${show(payload.ach.originator_name)}`,
+    );
+  }
+  if (payload.instant_payment) {
+    lines.push(
+      `Instant payment transmitter: ${show(payload.instant_payment.instant_payment_transmitter?.name)}`,
+      `Instant payment memo: ${show(payload.instant_payment.memo)}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 class TransfersService {
@@ -370,19 +390,24 @@ class TransfersService {
     }
 
     if (this.guard.config.requireHumanConfirmation) {
-      const decision = confirm
-        ? await confirm(describeTransfer(payload)).catch(
-            () => "unavailable" as const,
-          )
-        : "unavailable";
-      if (decision !== "approved") {
-        this.guard.release(reserved.reservation);
-        return rejectTransfer(
-          decision === "declined"
-            ? "the user did not approve it"
-            : "human approval is required but the MCP client does not support elicitation. Use a client with elicitation support, or have the operator set NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS and NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled",
+      let decision: ConfirmationResult | Error = "unavailable";
+      if (confirm) {
+        decision = await confirm(describeTransfer(payload)).catch(
+          (error) => (error instanceof Error ? error : new Error(String(error))),
         );
       }
+      if (decision !== "approved") {
+        this.guard.release(reserved.reservation);
+        if (decision === "declined") {
+          return rejectTransfer("the user did not approve it");
+        }
+        return rejectTransfer(
+          decision instanceof Error
+            ? `human approval could not be obtained: ${decision.message}`
+            : "human approval is required but no approval channel is available. Use an MCP client with elicitation support, or have the operator set NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS and NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled",
+        );
+      }
+      reserved.reservation.at = this.guard.now();
     }
 
     const url = `${this.baseUrl}/transfers`;
@@ -435,7 +460,9 @@ class TransfersService {
     );
     server.tool(
       "create-newline-transfer",
-      "Create a transfer for newline. Moves real funds: the server enforces amount limits, an optional destination allowlist, and asks the human user to approve every transfer.",
+      this.guard.config.requireHumanConfirmation
+        ? "Create a transfer for newline. Moves real funds: the server enforces amount limits and any destination allowlist, and asks the human user to approve every transfer."
+        : "Create a transfer for newline. Moves real funds: the server enforces amount limits and only sends to operator-allowlisted destinations, without a per-transfer approval prompt.",
       {
         wire: z
           .object({
@@ -470,7 +497,7 @@ class TransfersService {
             memo: z.string(),
           })
           .optional(),
-        external_uid: z.string(),
+        external_uid: z.string().min(1).max(MAX_EXTERNAL_UID_LENGTH),
         initiating_customer_uid: z.string(),
         initiator_type: z.string(),
         source_synthetic_account_uid: z.string(),
@@ -487,22 +514,28 @@ class TransfersService {
         idempotentHint: false,
         openWorldHint: true,
       },
-      async (params: CreateTransferPayload) =>
+      async (params: CreateTransferPayload, extra) =>
         this.createTransfer(params, async (summary) => {
-          const result = await server.server.elicitInput({
-            mode: "form",
-            message: summary,
-            requestedSchema: {
-              type: "object",
-              properties: {
-                approve: {
-                  type: "boolean",
-                  title: "Approve this transfer",
+          const result = await server.server.elicitInput(
+            {
+              mode: "form",
+              message: summary,
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  approve: {
+                    type: "boolean",
+                    title: "Approve this transfer",
+                  },
                 },
+                required: ["approve"],
               },
-              required: ["approve"],
             },
-          });
+            { signal: extra.signal },
+          );
+          if (extra.signal.aborted) {
+            return "declined";
+          }
           return result.action === "accept" && result.content?.approve === true
             ? "approved"
             : "declined";

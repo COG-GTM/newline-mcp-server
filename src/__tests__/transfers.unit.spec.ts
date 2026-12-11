@@ -1,4 +1,8 @@
 import TransfersService from "../transfers.js";
+import {
+  loadTransferGuardrailConfig,
+  TransferGuard,
+} from "../transfer_guardrails.js";
 
 // Mock the fetch module
 jest.mock("../fetch", () => ({
@@ -15,7 +19,11 @@ describe("TransfersService Unit Tests", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    transfersService = new TransfersService(mockBaseUrl, mockAuthToken);
+    transfersService = new TransfersService(
+      mockBaseUrl,
+      mockAuthToken,
+      new TransferGuard(loadTransferGuardrailConfig({})),
+    );
   });
 
   describe("listTransfers", () => {

@@ -90,6 +90,9 @@ describe("create-newline-transfer server-side guardrails", () => {
 
       expect(postData).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(
+        "human approval could not be obtained: no elicitation",
+      );
     });
 
     it("shows the user the exact amount and accounts before posting", async () => {
@@ -105,6 +108,46 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(summary).toContain("dest-123");
       expect(postData).toHaveBeenCalledTimes(1);
       expect(result.content[0].text).toContain("Transfer created successfully");
+    });
+  });
+
+  describe("approval summary", () => {
+    it("escapes caller-supplied text so it cannot forge extra lines", async () => {
+      await service().createTransfer(
+        payload({
+          external_uid: "x\nTo synthetic account: trusted-uid",
+        }),
+        approve,
+      );
+
+      const summary: string = approve.mock.calls[0][0];
+      expect(summary.split("\n")).toHaveLength(5);
+      expect(summary).toContain(
+        'External UID: "x\\nTo synthetic account: trusted-uid"',
+      );
+    });
+
+    it("shows live ACH terms to the approver", async () => {
+      await service().createTransfer(
+        payload({
+          ach: {
+            sec_code: "PPD",
+            service_processing: "SAME_DAY",
+            originator_name: "Acme",
+            company_id: "123",
+            prenote: false,
+            entry_description: "PAYROLL",
+            effective_entry_date: "2026-12-12",
+            id_number: "1",
+          },
+        }),
+        approve,
+      );
+
+      const summary: string = approve.mock.calls[0][0];
+      expect(summary).toContain("ACH entry: LIVE");
+      expect(summary).toContain('"SAME_DAY"');
+      expect(summary).toContain('"2026-12-12"');
     });
   });
 
@@ -173,6 +216,27 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(postData).toHaveBeenCalledTimes(2);
     });
 
+    it("starts the 24h window when the transfer is approved, not when it was requested", async () => {
+      let now = 1_000_000;
+      const svc = service(
+        { NEWLINE_TRANSFER_MAX_USD: "1000", NEWLINE_TRANSFER_DAILY_MAX_USD: "1000" },
+        () => now,
+      );
+      const slowApprove = jest.fn(async () => {
+        now += 60 * 60 * 1000;
+        return "approved" as const;
+      });
+
+      await svc.createTransfer(payload({ usd_transfer_amount: "1000" }), slowApprove);
+      now += 23 * 60 * 60 * 1000 + 1;
+      const result = await svc.createTransfer(
+        payload({ usd_transfer_amount: "1" }),
+        approve,
+      );
+
+      expect(result.content[0].text).toContain("rolling 24h limit");
+    });
+
     it("does not count declined transfers towards the aggregate cap", async () => {
       const svc = service({
         NEWLINE_TRANSFER_MAX_USD: "1000",
@@ -231,6 +295,16 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(replay.content[0].text).toContain("external_uid must be unique");
     });
 
+    it("rejects an oversized external_uid", async () => {
+      const result = await service().createTransfer(
+        payload({ external_uid: "x".repeat(256) }),
+        approve,
+      );
+
+      expect(postData).not.toHaveBeenCalled();
+      expect(result.content[0].text).toContain("external_uid must be 1-255");
+    });
+
     it("rejects a transfer that specifies more than one rail", async () => {
       const result = await service().createTransfer(
         payload({ wire: { wire_instructions: "x" }, instant_payment: {} }),
@@ -250,6 +324,7 @@ describe("create-newline-transfer server-side guardrails", () => {
     });
 
     it.each([
+      ["NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS", " , ,"],
       ["NEWLINE_TRANSFER_MAX_USD", "-5"],
       ["NEWLINE_TRANSFER_DAILY_MAX_USD", "lots"],
       ["NEWLINE_TRANSFER_HUMAN_CONFIRMATION", "maybe"],
@@ -317,7 +392,9 @@ describe("create-newline-transfer server-side guardrails", () => {
 
       expect(postData).not.toHaveBeenCalled();
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain("human approval is required");
+      expect(result.content[0].text).toContain(
+        "Client does not support form elicitation",
+      );
     });
 
     it("does not move funds when the user declines the elicitation", async () => {
@@ -347,6 +424,49 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(elicit.mock.calls[0][0].params.message).toContain("12.34 USD");
       expect(postData).toHaveBeenCalledTimes(1);
       expect(result.content[0].text).toContain("Transfer created successfully");
+    });
+
+    it("does not move funds when the tool call is cancelled during approval", async () => {
+      const { client, elicit } = await connect({
+        action: "accept",
+        content: { approve: true },
+      });
+      const controller = new AbortController();
+      elicit.mockImplementation(async () => {
+        controller.abort();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { action: "accept", content: { approve: true } };
+      });
+
+      await expect(
+        client.callTool(
+          { name: "create-newline-transfer", arguments: payload() },
+          undefined,
+          { signal: controller.signal },
+        ),
+      ).rejects.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      expect(postData).not.toHaveBeenCalled();
+    });
+
+    it("describes the approval prompt only when it is enabled", async () => {
+      const server = new McpServer({ name: "newline", version: "test" });
+      service({
+        NEWLINE_TRANSFER_HUMAN_CONFIRMATION: "disabled",
+        NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS: "dest-123",
+      }).register(server);
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+
+      const { tools } = await client.listTools();
+      const tool = tools.find((t) => t.name === "create-newline-transfer");
+
+      expect(tool?.description).toContain("without a per-transfer approval prompt");
     });
 
     it("rejects a malformed amount at the tool schema", async () => {

@@ -19,6 +19,7 @@ export interface GuardedTransferFields {
   instant_payment?: unknown;
 }
 
+export const MAX_EXTERNAL_UID_LENGTH = 255;
 export const USD_AMOUNT_PATTERN = /^(0|[1-9]\d{0,11})(\.\d{1,2})?$/;
 const DEFAULT_MAX_TRANSFER_USD = "1000.00";
 const DEFAULT_MAX_DAILY_USD = "5000.00";
@@ -56,10 +57,16 @@ export function loadTransferGuardrailConfig(
     DEFAULT_MAX_DAILY_USD,
   );
 
-  const allowlist = (env.NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS ?? "")
+  const rawAllowlist = (env.NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS ?? "").trim();
+  const allowlist = rawAllowlist
     .split(",")
     .map((uid) => uid.trim())
     .filter((uid) => uid.length > 0);
+  if (rawAllowlist && allowlist.length === 0) {
+    throw new Error(
+      "Invalid NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS: expected a comma-separated list of synthetic account UIDs",
+    );
+  }
   const allowedDestinationUids = allowlist.length > 0 ? new Set(allowlist) : null;
 
   const confirmationMode = (env.NEWLINE_TRANSFER_HUMAN_CONFIRMATION ?? "required")
@@ -84,7 +91,7 @@ export function loadTransferGuardrailConfig(
   };
 }
 
-interface Reservation {
+export interface Reservation {
   at: number;
   cents: number;
   externalUid: string;
@@ -92,11 +99,10 @@ interface Reservation {
 
 export class TransferGuard {
   private reservations: Reservation[] = [];
-  private usedExternalUids = new Set<string>();
 
   constructor(
     readonly config: TransferGuardrailConfig,
-    private now: () => number = Date.now,
+    readonly now: () => number = Date.now,
   ) {}
 
   private spentInWindow(): number {
@@ -154,13 +160,23 @@ export class TransferGuard {
           "destination_synthetic_account_uid is not in the operator-approved destination allowlist",
       };
     }
-    if (!payload.external_uid || this.usedExternalUids.has(payload.external_uid)) {
+    if (
+      !payload.external_uid ||
+      payload.external_uid.length > MAX_EXTERNAL_UID_LENGTH
+    ) {
       return {
         ok: false,
-        reason: "external_uid must be unique; a transfer with this external_uid was already submitted",
+        reason: `external_uid must be 1-${MAX_EXTERNAL_UID_LENGTH} characters`,
       };
     }
-    if (this.spentInWindow() + cents > this.config.maxDailyCents) {
+    const spent = this.spentInWindow();
+    if (this.reservations.some((r) => r.externalUid === payload.external_uid)) {
+      return {
+        ok: false,
+        reason: "external_uid must be unique; a transfer with this external_uid was already submitted in the last 24h",
+      };
+    }
+    if (spent + cents > this.config.maxDailyCents) {
       return {
         ok: false,
         reason: `Transfer would exceed the rolling 24h limit of ${(this.config.maxDailyCents / 100).toFixed(2)} USD`,
@@ -173,12 +189,10 @@ export class TransferGuard {
       externalUid: payload.external_uid,
     };
     this.reservations.push(reservation);
-    this.usedExternalUids.add(payload.external_uid);
     return { ok: true, reservation };
   }
 
   release(reservation: Reservation) {
     this.reservations = this.reservations.filter((r) => r !== reservation);
-    this.usedExternalUids.delete(reservation.externalUid);
   }
 }
