@@ -173,7 +173,7 @@ export class TransferGuard {
     if (this.reservations.some((r) => r.externalUid === payload.external_uid)) {
       return {
         ok: false,
-        reason: "external_uid must be unique; a transfer with this external_uid was already submitted in the last 24h",
+        reason: "external_uid must be unique; a transfer with this external_uid is awaiting approval or was submitted in the last 24h",
       };
     }
     if (spent + cents > this.config.maxDailyCents) {
