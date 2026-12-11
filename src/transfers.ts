@@ -1,6 +1,12 @@
 import { fetchData, postData } from "./fetch.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  loadTransferGuardrailConfig,
+  TransferConfirmer,
+  TransferGuard,
+  USD_AMOUNT_PATTERN,
+} from "./transfer_guardrails.js";
 
 interface WireTransfer {
   wire_instructions: string;
@@ -208,12 +214,47 @@ function formatAch(ach: Ach): string {
   ].join("\n");
 }
 
+function rejectTransfer(reason: string) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `Transfer rejected: ${reason}`,
+      },
+    ],
+  };
+}
+
+function describeTransfer(payload: CreateTransferPayload): string {
+  const rail = payload.wire
+    ? "Wire"
+    : payload.ach
+      ? "ACH"
+      : payload.instant_payment
+        ? "Instant Payment"
+        : "Book";
+  return [
+    `Approve this ${rail} transfer of ${payload.usd_transfer_amount} USD?`,
+    `From synthetic account: ${payload.source_synthetic_account_uid}`,
+    `To synthetic account: ${payload.destination_synthetic_account_uid}`,
+    `Initiating customer: ${payload.initiating_customer_uid}`,
+    `External UID: ${payload.external_uid}`,
+  ].join("\n");
+}
+
 class TransfersService {
   baseUrl: string;
   authToken: string;
-  constructor(baseUrl: string, authToken: string) {
+  guard: TransferGuard;
+  constructor(
+    baseUrl: string,
+    authToken: string,
+    guard: TransferGuard = new TransferGuard(loadTransferGuardrailConfig()),
+  ) {
     this.baseUrl = baseUrl;
     this.authToken = authToken;
+    this.guard = guard;
   }
 
   async listTransfers(): Promise<any> {
@@ -319,7 +360,31 @@ class TransfersService {
     }
   }
 
-  async createTransfer(payload: CreateTransferPayload): Promise<any> {
+  async createTransfer(
+    payload: CreateTransferPayload,
+    confirm?: TransferConfirmer,
+  ): Promise<any> {
+    const reserved = this.guard.reserve(payload);
+    if (!reserved.ok) {
+      return rejectTransfer(reserved.reason);
+    }
+
+    if (this.guard.config.requireHumanConfirmation) {
+      const decision = confirm
+        ? await confirm(describeTransfer(payload)).catch(
+            () => "unavailable" as const,
+          )
+        : "unavailable";
+      if (decision !== "approved") {
+        this.guard.release(reserved.reservation);
+        return rejectTransfer(
+          decision === "declined"
+            ? "the user did not approve it"
+            : "human approval is required but the MCP client does not support elicitation. Use a client with elicitation support, or have the operator set NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS and NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled",
+        );
+      }
+    }
+
     const url = `${this.baseUrl}/transfers`;
     try {
       const response = await postData<Transfer>(url, this.authToken, payload);
@@ -370,7 +435,7 @@ class TransfersService {
     );
     server.tool(
       "create-newline-transfer",
-      "Create a transfer for newline",
+      "Create a transfer for newline. Moves real funds: the server enforces amount limits, an optional destination allowlist, and asks the human user to approve every transfer.",
       {
         wire: z
           .object({
@@ -410,9 +475,38 @@ class TransfersService {
         initiator_type: z.string(),
         source_synthetic_account_uid: z.string(),
         destination_synthetic_account_uid: z.string(),
-        usd_transfer_amount: z.string(),
+        usd_transfer_amount: z
+          .string()
+          .regex(USD_AMOUNT_PATTERN)
+          .describe("Positive USD amount with up to 2 decimals, e.g. 125.50"),
       },
-      async (params: CreateTransferPayload) => this.createTransfer(params),
+      {
+        title: "Create Newline transfer (moves funds)",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      async (params: CreateTransferPayload) =>
+        this.createTransfer(params, async (summary) => {
+          const result = await server.server.elicitInput({
+            mode: "form",
+            message: summary,
+            requestedSchema: {
+              type: "object",
+              properties: {
+                approve: {
+                  type: "boolean",
+                  title: "Approve this transfer",
+                },
+              },
+              required: ["approve"],
+            },
+          });
+          return result.action === "accept" && result.content?.approve === true
+            ? "approved"
+            : "declined";
+        }),
     );
   }
 }

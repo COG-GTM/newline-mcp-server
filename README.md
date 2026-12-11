@@ -161,6 +161,10 @@ The Newline MCP server requires the following environment variables:
 | `NEWLINE_HMAC_KEY` | Your Newline API HMAC authentication key | Yes | - |
 | `NEWLINE_PROGRAM_ID` | Your Newline program identifier | Yes | - |
 | `NEWLINE_BASE_URL` | Newline API base URL | No | `https://sandbox.newline53.com/api/v1` |
+| `NEWLINE_TRANSFER_MAX_USD` | Maximum USD amount for a single `create-newline-transfer` call | No | `1000.00` |
+| `NEWLINE_TRANSFER_DAILY_MAX_USD` | Maximum total USD moved by `create-newline-transfer` in a rolling 24h window (per server process) | No | `5000.00` |
+| `NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS` | Comma-separated synthetic account UIDs that transfers may be sent to. When unset, any destination is allowed but each transfer still needs human approval | No | - |
+| `NEWLINE_TRANSFER_HUMAN_CONFIRMATION` | `required` asks the human user to approve every transfer through MCP elicitation. `disabled` is only accepted together with `NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS` | No | `required` |
 | `https_proxy` / `HTTPS_PROXY` | HTTPS proxy URL (optional) | No | - |
 
 ### API Environments
@@ -176,6 +180,17 @@ We strongly recommend:
 - Regularly rotate your HMAC keys
 - Use different credentials for development and production environments
 - Enable human confirmation of tools when using the MCP server to avoid unintended operations
+
+### Transfer Guardrails
+
+`create-newline-transfer` moves real funds, so the server enforces these checks itself before calling `POST /transfers`, regardless of what the agent sends:
+
+- `usd_transfer_amount` must be a positive amount with up to 2 decimals and within `NEWLINE_TRANSFER_MAX_USD` and the rolling `NEWLINE_TRANSFER_DAILY_MAX_USD` limit
+- the destination must be on `NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS` when it is set, and must differ from the source
+- `external_uid` cannot be reused, and at most one of `wire`, `ach` or `instant_payment` may be given
+- the human user must approve each transfer in an MCP elicitation prompt showing the amount and accounts. If the client does not support elicitation, transfers are rejected unless the operator restricts destinations with an allowlist and sets `NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled`
+
+The tool is also annotated with `destructiveHint: true`, so clients that honour MCP tool annotations should still ask for confirmation. Keep human confirmation of tool calls enabled in your client as well.
 
 ## Tools
 

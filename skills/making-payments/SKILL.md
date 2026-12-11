@@ -10,7 +10,7 @@ For a narrower transfer-only flow, `create-transfer` may be sufficient.
 
 ## Guardrails
 
-- Confirm with the user before calling `create-newline-transfer`.
+- Confirm with the user before calling `create-newline-transfer`. The server also asks the user to approve each transfer and rejects amounts over its configured limits or destinations outside its allowlist.
 - Resolve names and emails to customer and account UIDs first.
 - Verify the initiating customer is active and KYC-approved before sending funds.
 - Transfers are asynchronous; initial status may be `queued` or `pending`.
