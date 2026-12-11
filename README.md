@@ -167,6 +167,8 @@ The Newline MCP server requires the following environment variables:
 | `NEWLINE_TRANSFER_HUMAN_CONFIRMATION` | `required` asks the human user to approve every transfer through MCP elicitation. `disabled` is only accepted together with `NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS` | No | `required` |
 | `https_proxy` / `HTTPS_PROXY` | HTTPS proxy URL (optional) | No | - |
 
+The server checks the `NEWLINE_TRANSFER_*` settings at startup. If any of them is invalid (for example, a cap that is not a positive amount, or `disabled` confirmation without an allowlist), the whole server exits with an error and none of its tools start. Empty values are treated as unset.
+
 ### API Environments
 
 - **Sandbox**: `https://sandbox.newline53.com/api/v1` (default)
