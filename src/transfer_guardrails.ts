@@ -34,7 +34,7 @@ export function parseUsdToCents(amount: string): number | null {
 }
 
 function parseCapEnv(name: string, value: string | undefined, fallback: string) {
-  const cents = parseUsdToCents((value ?? fallback).trim());
+  const cents = parseUsdToCents(value?.trim() || fallback);
   if (cents === null || cents <= 0) {
     throw new Error(
       `Invalid ${name}: expected a positive USD amount with up to 2 decimals`,
@@ -69,8 +69,7 @@ export function loadTransferGuardrailConfig(
   }
   const allowedDestinationUids = allowlist.length > 0 ? new Set(allowlist) : null;
 
-  const confirmationMode = (env.NEWLINE_TRANSFER_HUMAN_CONFIRMATION ?? "required")
-    .trim()
+  const confirmationMode = (env.NEWLINE_TRANSFER_HUMAN_CONFIRMATION?.trim() || "required")
     .toLowerCase();
   if (confirmationMode !== "required" && confirmationMode !== "disabled") {
     throw new Error(

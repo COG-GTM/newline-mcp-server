@@ -395,6 +395,22 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(() => loadTransferGuardrailConfig({ [name]: value })).toThrow(name);
     });
 
+    it("uses the defaults when settings are blank", () => {
+      const config = loadTransferGuardrailConfig({
+        NEWLINE_TRANSFER_MAX_USD: "",
+        NEWLINE_TRANSFER_DAILY_MAX_USD: " ",
+        NEWLINE_TRANSFER_HUMAN_CONFIRMATION: "",
+        NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS: "",
+      });
+
+      expect(config).toMatchObject({
+        maxTransferCents: 100000,
+        maxDailyCents: 500000,
+        allowedDestinationUids: null,
+        requireHumanConfirmation: true,
+      });
+    });
+
     it("allows unattended transfers only to allowlisted destinations when approval is disabled", async () => {
       const svc = service({
         NEWLINE_TRANSFER_HUMAN_CONFIRMATION: "disabled",
