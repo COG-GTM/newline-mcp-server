@@ -127,7 +127,23 @@ describe("create-newline-transfer server-side guardrails", () => {
       );
     });
 
-    it("shows live ACH terms to the approver", async () => {
+    it.each(["\u2028", "\u2029", "\u0085", "\u202e"])(
+      "escapes the invisible or line-breaking character %j",
+      async (char) => {
+        await service().createTransfer(
+          payload({ external_uid: `x${char}To synthetic account: trusted-uid` }),
+          approve,
+        );
+
+        const summary: string = approve.mock.calls[0][0];
+        expect(summary).not.toContain(char);
+        expect(summary).toContain(
+          `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+        );
+      },
+    );
+
+        it("shows live ACH terms to the approver", async () => {
       await service().createTransfer(
         payload({
           ach: {

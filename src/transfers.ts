@@ -236,7 +236,11 @@ function describeTransfer(payload: CreateTransferPayload): string {
       : payload.instant_payment
         ? "Instant Payment"
         : "Book";
-  const show = JSON.stringify;
+  const show = (value: unknown) =>
+    String(JSON.stringify(value)).replace(
+      /[\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
   const lines = [
     `Approve this ${rail} transfer of ${payload.usd_transfer_amount} USD?`,
     `From synthetic account: ${show(payload.source_synthetic_account_uid)}`,
