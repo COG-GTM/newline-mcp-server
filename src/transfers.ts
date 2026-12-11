@@ -1,6 +1,14 @@
 import { fetchData, postData } from "./fetch.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import {
+  ConfirmationResult,
+  loadTransferGuardrailConfig,
+  MAX_EXTERNAL_UID_LENGTH,
+  TransferConfirmer,
+  TransferGuard,
+  USD_AMOUNT_PATTERN,
+} from "./transfer_guardrails.js";
 
 interface WireTransfer {
   wire_instructions: string;
@@ -208,12 +216,72 @@ function formatAch(ach: Ach): string {
   ].join("\n");
 }
 
+function rejectTransfer(reason: string) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `Transfer rejected: ${reason}`,
+      },
+    ],
+  };
+}
+
+function describeTransfer(payload: CreateTransferPayload): string {
+  const rail = payload.wire
+    ? "Wire"
+    : payload.ach
+      ? "ACH"
+      : payload.instant_payment
+        ? "Instant Payment"
+        : "Book";
+  const show = (value: unknown) =>
+    String(JSON.stringify(value)).replace(
+      /[\u0080-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+  const lines = [
+    `Approve this ${rail} transfer of ${payload.usd_transfer_amount} USD?`,
+    `From synthetic account: ${show(payload.source_synthetic_account_uid)}`,
+    `To synthetic account: ${show(payload.destination_synthetic_account_uid)}`,
+    `Initiating customer: ${show(payload.initiating_customer_uid)}`,
+    `External UID: ${show(payload.external_uid)}`,
+    `Initiator type: ${show(payload.initiator_type)}`,
+  ];
+  if (payload.wire) {
+    lines.push(`Wire instructions: ${show(payload.wire.wire_instructions)}`);
+  }
+  if (payload.ach) {
+    lines.push(
+      `ACH entry: ${payload.ach.prenote ? "prenote (no funds)" : "LIVE"}`,
+      `ACH processing: ${show(payload.ach.service_processing)}, effective ${show(payload.ach.effective_entry_date)}`,
+      `ACH SEC code: ${show(payload.ach.sec_code)}, originator ${show(payload.ach.originator_name)}`,
+      `ACH company ID: ${show(payload.ach.company_id)}, ID number ${show(payload.ach.id_number)}, description ${show(payload.ach.entry_description)}`,
+    );
+  }
+  if (payload.instant_payment) {
+    lines.push(
+      `Instant payment transmitter: ${show(payload.instant_payment.instant_payment_transmitter?.name)}, identifier ${show(payload.instant_payment.instant_payment_transmitter?.transmitter_identifier)}`,
+      `Instant payment transmitter address: ${show(payload.instant_payment.instant_payment_transmitter)}`,
+      `Instant payment memo: ${show(payload.instant_payment.memo)}`,
+    );
+  }
+  return lines.join("\n");
+}
+
 class TransfersService {
   baseUrl: string;
   authToken: string;
-  constructor(baseUrl: string, authToken: string) {
+  guard: TransferGuard;
+  constructor(
+    baseUrl: string,
+    authToken: string,
+    guard: TransferGuard = new TransferGuard(loadTransferGuardrailConfig()),
+  ) {
     this.baseUrl = baseUrl;
     this.authToken = authToken;
+    this.guard = guard;
   }
 
   async listTransfers(): Promise<any> {
@@ -319,7 +387,36 @@ class TransfersService {
     }
   }
 
-  async createTransfer(payload: CreateTransferPayload): Promise<any> {
+  async createTransfer(
+    payload: CreateTransferPayload,
+    confirm?: TransferConfirmer,
+  ): Promise<any> {
+    const reserved = this.guard.reserve(payload);
+    if (!reserved.ok) {
+      return rejectTransfer(reserved.reason);
+    }
+
+    if (this.guard.config.requireHumanConfirmation) {
+      let decision: ConfirmationResult | Error = "unavailable";
+      if (confirm) {
+        decision = await confirm(describeTransfer(payload)).catch(
+          (error) => (error instanceof Error ? error : new Error(String(error))),
+        );
+      }
+      if (decision !== "approved") {
+        this.guard.release(reserved.reservation);
+        if (decision === "declined") {
+          return rejectTransfer("the user did not approve it");
+        }
+        return rejectTransfer(
+          decision instanceof Error
+            ? `human approval could not be obtained: ${decision.message}`
+            : "human approval is required but no approval channel is available. Use an MCP client with elicitation support, or have the operator set NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS and NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled",
+        );
+      }
+      reserved.reservation.at = this.guard.now();
+    }
+
     const url = `${this.baseUrl}/transfers`;
     try {
       const response = await postData<Transfer>(url, this.authToken, payload);
@@ -370,7 +467,9 @@ class TransfersService {
     );
     server.tool(
       "create-newline-transfer",
-      "Create a transfer for newline",
+      this.guard.config.requireHumanConfirmation
+        ? "Create a transfer for newline. Moves real funds: the server enforces amount limits and any destination allowlist, and asks the human user to approve every transfer."
+        : "Create a transfer for newline. Moves real funds: the server enforces amount limits and only sends to operator-allowlisted destinations, without a per-transfer approval prompt.",
       {
         wire: z
           .object({
@@ -405,14 +504,49 @@ class TransfersService {
             memo: z.string(),
           })
           .optional(),
-        external_uid: z.string(),
+        external_uid: z.string().min(1).max(MAX_EXTERNAL_UID_LENGTH),
         initiating_customer_uid: z.string(),
         initiator_type: z.string(),
         source_synthetic_account_uid: z.string(),
         destination_synthetic_account_uid: z.string(),
-        usd_transfer_amount: z.string(),
+        usd_transfer_amount: z
+          .string()
+          .regex(USD_AMOUNT_PATTERN)
+          .describe("Positive USD amount with up to 2 decimals, e.g. 125.50"),
       },
-      async (params: CreateTransferPayload) => this.createTransfer(params),
+      {
+        title: "Create Newline transfer (moves funds)",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      async (params: CreateTransferPayload, extra) =>
+        this.createTransfer(params, async (summary) => {
+          const result = await server.server.elicitInput(
+            {
+              mode: "form",
+              message: summary,
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  approve: {
+                    type: "boolean",
+                    title: "Approve this transfer",
+                  },
+                },
+                required: ["approve"],
+              },
+            },
+            { signal: extra.signal },
+          );
+          if (extra.signal.aborted) {
+            return "declined";
+          }
+          return result.action === "accept" && result.content?.approve === true
+            ? "approved"
+            : "declined";
+        }),
     );
   }
 }

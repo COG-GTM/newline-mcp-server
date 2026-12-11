@@ -86,4 +86,5 @@ Share the transfer UID and status with the user. If the status is not yet
 
 - Only one of `wire`, `ach`, or `instant_payment` should be provided per transfer.
 - `usd_transfer_amount` is a string, not a number (e.g. `"250.00"`).
-- Use a unique `external_uid` per request to prevent duplicate transfers.
+- Use a unique `external_uid` per request to prevent duplicate transfers; the server rejects a value while its transfer awaits approval or for 24 hours after it was submitted (only while the same server process is running). A declined request frees its value.
+- Unless the operator restricted destinations and disabled prompts, the server asks the user to approve every transfer. It always enforces per-transfer and 24h amount limits and an optional destination allowlist. If a transfer is rejected, report the reason to the user; do not retry with altered values to get around a limit.

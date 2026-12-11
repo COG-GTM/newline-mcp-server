@@ -1,4 +1,8 @@
 import TransfersService from "../transfers.js";
+import {
+  loadTransferGuardrailConfig,
+  TransferGuard,
+} from "../transfer_guardrails.js";
 
 // Mock the fetch module
 jest.mock("../fetch", () => ({
@@ -15,7 +19,11 @@ describe("TransfersService Unit Tests", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    transfersService = new TransfersService(mockBaseUrl, mockAuthToken);
+    transfersService = new TransfersService(
+      mockBaseUrl,
+      mockAuthToken,
+      new TransferGuard(loadTransferGuardrailConfig({})),
+    );
   });
 
   describe("listTransfers", () => {
@@ -130,6 +138,7 @@ describe("TransfersService Unit Tests", () => {
       destination_synthetic_account_uid: "dest-123",
       usd_transfer_amount: "100.00",
     };
+    const approve = jest.fn().mockResolvedValue("approved");
 
     it("should create transfer successfully", async () => {
       const mockResponse = {
@@ -150,7 +159,10 @@ describe("TransfersService Unit Tests", () => {
       };
       (postData as jest.Mock).mockResolvedValue(mockResponse);
 
-      const result = await transfersService.createTransfer(mockPayload);
+      const result = await transfersService.createTransfer(
+        mockPayload,
+        approve,
+      );
 
       expect(postData).toHaveBeenCalledWith(
         "https://test.example.com/api/v1/transfers",
@@ -163,7 +175,10 @@ describe("TransfersService Unit Tests", () => {
     it("should handle null response from API", async () => {
       (postData as jest.Mock).mockResolvedValue(null);
 
-      const result = await transfersService.createTransfer(mockPayload);
+      const result = await transfersService.createTransfer(
+        mockPayload,
+        approve,
+      );
 
       expect(result.content[0].text).toBe("Failed to create transfer");
     });
@@ -172,7 +187,10 @@ describe("TransfersService Unit Tests", () => {
       const mockError = new Error("API Error");
       (postData as jest.Mock).mockRejectedValue(mockError);
 
-      const result = await transfersService.createTransfer(mockPayload);
+      const result = await transfersService.createTransfer(
+        mockPayload,
+        approve,
+      );
 
       expect(result.content[0].text).toContain("Failed to create transfer");
     });
