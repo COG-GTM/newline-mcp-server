@@ -247,6 +247,7 @@ function describeTransfer(payload: CreateTransferPayload): string {
     `To synthetic account: ${show(payload.destination_synthetic_account_uid)}`,
     `Initiating customer: ${show(payload.initiating_customer_uid)}`,
     `External UID: ${show(payload.external_uid)}`,
+    `Initiator type: ${show(payload.initiator_type)}`,
   ];
   if (payload.wire) {
     lines.push(`Wire instructions: ${show(payload.wire.wire_instructions)}`);
@@ -262,6 +263,7 @@ function describeTransfer(payload: CreateTransferPayload): string {
   if (payload.instant_payment) {
     lines.push(
       `Instant payment transmitter: ${show(payload.instant_payment.instant_payment_transmitter?.name)}, identifier ${show(payload.instant_payment.instant_payment_transmitter?.transmitter_identifier)}`,
+      `Instant payment transmitter address: ${show(payload.instant_payment.instant_payment_transmitter)}`,
       `Instant payment memo: ${show(payload.instant_payment.memo)}`,
     );
   }

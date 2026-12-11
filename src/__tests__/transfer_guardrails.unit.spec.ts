@@ -121,7 +121,7 @@ describe("create-newline-transfer server-side guardrails", () => {
       );
 
       const summary: string = approve.mock.calls[0][0];
-      expect(summary.split("\n")).toHaveLength(5);
+      expect(summary.split("\n")).toHaveLength(6);
       expect(summary).toContain(
         'External UID: "x\\nTo synthetic account: trusted-uid"',
       );
@@ -206,6 +206,11 @@ describe("create-newline-transfer server-side guardrails", () => {
       expect(approve.mock.calls[0][0]).toContain('"CO-987"');
       expect(approve.mock.calls[0][0]).toContain('"ID-555"');
       expect(approve.mock.calls[1][0]).toContain('"TX-321"');
+      expect(approve.mock.calls[1][0]).toContain('"postal_code":"10001"');
+      expect(approve.mock.calls[1][0]).toContain('"city":"NYC"');
+      expect(approve.mock.calls[0][0]).toContain(
+        `Initiator type: ${JSON.stringify(payload().initiator_type)}`,
+      );
     });
   });
 
