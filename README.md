@@ -187,7 +187,7 @@ We strongly recommend:
 
 - `usd_transfer_amount` must be a positive amount with up to 2 decimals and within `NEWLINE_TRANSFER_MAX_USD` and the rolling `NEWLINE_TRANSFER_DAILY_MAX_USD` limit
 - the destination must be on `NEWLINE_TRANSFER_ALLOWED_DESTINATION_UIDS` when it is set, and must differ from the source
-- `external_uid` cannot be reused, and at most one of `wire`, `ach` or `instant_payment` may be given
+- `external_uid` cannot be reused within 24 hours of a previous attempt by the same server process (this in-memory check resets on restart and is not shared across instances, so keep upstream idempotency in place), and at most one of `wire`, `ach` or `instant_payment` may be given
 - the human user must approve each transfer in an MCP elicitation prompt showing the amount and accounts. If the client does not support elicitation, transfers are rejected unless the operator restricts destinations with an allowlist and sets `NEWLINE_TRANSFER_HUMAN_CONFIRMATION=disabled`
 
 The tool is also annotated with `destructiveHint: true`, so clients that honour MCP tool annotations should still ask for confirmation. Keep human confirmation of tool calls enabled in your client as well.
